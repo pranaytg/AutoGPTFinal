@@ -13,7 +13,7 @@ import json
 from models.trip_models import (
     TripRequest, TripResponse, DayPlan, Activity, Location, 
     Flight, Hotel, BudgetSummary, BudgetItem, WeatherInfo,
-    ActivityType, TravelStyle, AccommodationType
+    ActivityType, TravelStyle, AccommodationType, DataSourceSummary, DataSource
 )
 from services.flight_service import FlightService
 from services.hotel_service import HotelService
@@ -89,6 +89,15 @@ class TripPlanner:
             destination, preferences, budget, duration
         )
 
+        # Create data source summary
+        hotels_source = hotels[0].data_source if hotels else DataSource.DEMO_DATA
+        weather_source = weather_forecast[0].data_source if weather_forecast else DataSource.DEMO_DATA
+        
+        data_sources = DataSourceSummary(
+            hotels_source=hotels_source,
+            weather_source=weather_source
+        )
+
         trip_response = TripResponse(
             id=trip_id,
             destination=destination,
@@ -104,6 +113,7 @@ class TripPlanner:
             budget_breakdown=budget_breakdown,
             weather_forecast=weather_forecast,
             recommendations=recommendations,
+            data_sources=data_sources,
             created_at=datetime.now()
         )
         self.trips_db[trip_id] = trip_response
@@ -165,8 +175,21 @@ class TripPlanner:
         )
         
         try:
-            return json.loads(response.strip())
-        except:
+            response_content = response.strip()
+            print(f"[TripPlanner] Raw GPT itinerary response: {repr(response_content[:200])}")
+            
+            # Look for JSON object in the response
+            start_idx = response_content.find('{')
+            end_idx = response_content.rfind('}') + 1
+            
+            if start_idx != -1 and end_idx > start_idx:
+                json_str = response_content[start_idx:end_idx]
+                return json.loads(json_str)
+            else:
+                print(f"[TripPlanner] No JSON found in itinerary response")
+                return self._create_fallback_itinerary(destination, duration)
+        except Exception as e:
+            print(f"[TripPlanner] Failed to parse itinerary JSON: {e}")
             # Fallback itinerary
             return self._create_fallback_itinerary(destination, duration)
 
@@ -244,11 +267,24 @@ class TripPlanner:
         try:
             content = response.content
             if isinstance(content, str):
-                return json.loads(content.strip())
+                print(f"[TripPlanner] Raw GPT real data response: {repr(content[:200])}")
+                content = content.strip()
+                
+                # Look for JSON object in the response
+                start_idx = content.find('{')
+                end_idx = content.rfind('}') + 1
+                
+                if start_idx != -1 and end_idx > start_idx:
+                    json_str = content[start_idx:end_idx]
+                    return json.loads(json_str)
+                else:
+                    print(f"[TripPlanner] No JSON found in real data response")
+                    return self._create_fallback_itinerary(destination, duration)
             else:
                 import json as _json
                 return _json.loads(_json.dumps(content))
-        except:
+        except Exception as e:
+            print(f"[TripPlanner] Failed to parse real data JSON: {e}")
             return self._create_fallback_itinerary(destination, duration)
 
     async def _get_flights(self, origin: str, destination: str, start_date: date, travelers: int) -> List[Flight]:
@@ -407,7 +443,21 @@ class TripPlanner:
             import json
             content = response.content if hasattr(response, 'content') else response
             if isinstance(content, str):
-                return json.loads(content.strip())
+                # Debug: Print the raw response
+                print(f"[TripPlanner] Raw GPT response for city costs: {repr(content[:200])}")
+                # Try to extract JSON from the response
+                content = content.strip()
+                
+                # Look for JSON object in the response
+                start_idx = content.find('{')
+                end_idx = content.rfind('}') + 1
+                
+                if start_idx != -1 and end_idx > start_idx:
+                    json_str = content[start_idx:end_idx]
+                    return json.loads(json_str)
+                else:
+                    print(f"[TripPlanner] No JSON found in response")
+                    return {"meal": 800, "activity": 1000, "transport": 200}  # fallback values
             else:
                 print(f"[TripPlanner] Unexpected GPT response type for city cost averages: {type(content)}")
                 return {"meal": 800, "activity": 1000, "transport": 200}  # fallback values
@@ -454,7 +504,21 @@ class TripPlanner:
             import json
             content = response.content if hasattr(response, 'content') else response
             if isinstance(content, str):
-                return json.loads(content.strip())
+                # Debug: Print the raw response
+                print(f"[TripPlanner] Raw GPT response for day plan: {repr(content[:200])}")
+                # Try to extract JSON from the response
+                content = content.strip()
+                
+                # Look for JSON object in the response
+                start_idx = content.find('{')
+                end_idx = content.rfind('}') + 1
+                
+                if start_idx != -1 and end_idx > start_idx:
+                    json_str = content[start_idx:end_idx]
+                    return json.loads(json_str)
+                else:
+                    print(f"[TripPlanner] No JSON found in response")
+                    return {}
             else:
                 print(f"[TripPlanner] Unexpected GPT response type for day plan: {type(content)}")
                 return {}
@@ -569,8 +633,27 @@ class TripPlanner:
         )
         
         try:
-            return json.loads(response.strip())
-        except:
+            response_content = response.strip()
+            print(f"[TripPlanner] Raw GPT recommendations response: {repr(response_content[:200])}")
+            
+            # Look for JSON array in the response
+            start_idx = response_content.find('[')
+            end_idx = response_content.rfind(']') + 1
+            
+            if start_idx != -1 and end_idx > start_idx:
+                json_str = response_content[start_idx:end_idx]
+                return json.loads(json_str)
+            else:
+                print(f"[TripPlanner] No JSON array found in recommendations response")
+                return [
+                    f"Visit the top attractions in {destination}",
+                    "Try local cuisine at recommended restaurants",
+                    "Book activities in advance for better prices",
+                    "Use public transportation to save money",
+                    "Pack according to the weather forecast"
+                ]
+        except Exception as e:
+            print(f"[TripPlanner] Failed to parse recommendations JSON: {e}")
             return [
                 f"Visit the top attractions in {destination}",
                 "Try local cuisine at recommended restaurants",

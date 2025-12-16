@@ -58,7 +58,11 @@ async def plan_trip(request: TripRequest, background_tasks: BackgroundTasks):
             budget=request.budget,
             preferences=request.preferences,
             travelers=request.travelers,
-            origin=request.origin
+            origin=request.origin,
+            start_date=request.start_date,  # Pass the start_date from request
+            accommodation_type=request.accommodation_type,
+            activities=request.activities,
+            special_requirements=request.special_requirements
         )
         
         # Add background tasks for real-time data

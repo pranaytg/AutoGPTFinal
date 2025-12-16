@@ -47,22 +47,18 @@ def web_search(query: str) -> str:
 def budget_calc(details: str) -> str:
     """Enhanced budget calculator with better error handling"""
     try:
-        # Clean the input and handle various formats
         expr = details.replace("=", "+").replace("x", "*").replace("×", "*")
         expr = expr.replace("₹", "").replace("$", "").replace(",", "")
-        
-        # Extract numbers and operators
+
         import re
         numbers = re.findall(r'\d+', expr)
         operators = re.findall(r'[+\-*/]', expr)
         
         if not numbers:
             return "No valid numbers found in budget calculation."
-        
-        # Calculate total
+
         total = sum(int(num) for num in numbers)
-        
-        # Format the result
+
         return f"Estimated total budget: ₹{total:,}"
         
     except Exception as e:
@@ -70,77 +66,350 @@ def budget_calc(details: str) -> str:
 
 
 async def search_flights_aerodb(route: str) -> str:
-    """Enhanced flight search with real API integration"""
+    """Dual API flight search with fallback support - AeroDataBox + Amadeus APIs"""
     try:
-        # Parse route input
         parts = route.strip().split()
         if len(parts) < 3:
             return "Invalid route format. Expected: ORIGIN DEST DATE"
         
-        origin, dest, date_str = parts[0], parts[1], parts[2]
+        origin, dest, date_str = parts[0].upper(), parts[1].upper(), parts[2]
         
-        # Validate API key
+        print(f"🔍 Searching flights: {origin} → {dest} on {date_str}")
+
+        primary_result = await _search_flights_aerodb_primary(origin, dest, date_str)
+        if primary_result and not any(word in primary_result.lower() for word in ["error", "failed", "unavailable", "not configured", "no flights"]):
+            return f"🟢 **Live Flight Data Found:**\n\n{primary_result}"
+        
+        print(f"Primary API result: {primary_result}")
+
+        secondary_result = await _search_flights_amadeus_secondary(origin, dest, date_str)
+        if secondary_result and not any(word in secondary_result.lower() for word in ["error", "failed", "unavailable", "not configured", "no flights"]):
+            return f"🟡 **Alternative Flight Data:**\n\n{secondary_result}"
+        
+        print(f"Secondary API result: {secondary_result}")
+
+        tertiary_result = await _search_flights_skyscanner_fallback(origin, dest, date_str)
+        if tertiary_result and not any(word in tertiary_result.lower() for word in ["error", "failed", "unavailable", "not configured", "no flights"]):
+            return f"🔵 **Backup Flight Data:**\n\n{tertiary_result}"
+
+        estimated_data = _generate_estimated_flight_data(origin, dest, date_str)
+        return f"🔴 **Estimated Flight Information:**\n\n{estimated_data}\n\n💡 **Note:** Live flight data is temporarily unavailable. Prices shown are estimates based on typical routes."
+
+    except Exception as e:
+        estimated_data = _generate_estimated_flight_data(origin if 'origin' in locals() else "DEL", dest if 'dest' in locals() else "BOM", date_str if 'date_str' in locals() else "2025-08-25")
+        return f"⚠️ **Flight search encountered an issue:** {str(e)}\n\n{estimated_data}\n\n💡 **Note:** Please verify prices and availability directly with airlines."
+
+
+async def _search_flights_aerodb_primary(origin: str, dest: str, date_str: str) -> str:
+    """Primary flight search using AeroDataBox API"""
+    try:
         api_key = os.getenv("AERODATABOX_API_KEY")
-        if not api_key:
-            return "Flight search unavailable - API key not configured"
+        if not api_key or api_key.startswith("your_"):
+            return "Primary API key not configured"
         
         headers = {
             "X-RapidAPI-Key": api_key,
             "X-RapidAPI-Host": "aerodatabox.p.rapidapi.com"
         }
+
+        origin_icao = _convert_to_icao(origin)
+        dest_icao = _convert_to_icao(dest)
+
+        try:
+            from datetime import datetime
+            datetime.strptime(date_str, "%Y-%m-%d")
+        except ValueError:
+            return "Invalid date format. Expected YYYY-MM-DD"
+
+        endpoints = [
+            f"https://aerodatabox.p.rapidapi.com/flights/airports/icao/{origin_icao}/{date_str}T00:00/{date_str}T12:00",  # 12 hour window
+            f"https://aerodatabox.p.rapidapi.com/flights/airports/iata/{origin}/{date_str}T00:00/{date_str}T12:00",      # 12 hour window
+            f"https://aerodatabox.p.rapidapi.com/flights/airports/icao/{origin_icao}/{date_str}T12:00/{date_str}T23:59", # Second 12 hour window
+            f"https://aerodatabox.p.rapidapi.com/flights/airports/iata/{origin}/{date_str}T12:00/{date_str}T23:59"       # Second 12 hour window
+        ]
         
-        # Search for flights
-        url = f"https://aerodatabox.p.rapidapi.com/flights/airports/icao/{origin}/{date_str}T00:00/{date_str}T23:59"
+        for url in endpoints:
+            try:
+                params = {
+                    "direction": "Departure",
+                    "withLeg": "true",
+                    "withCancelled": "false",
+                    "withCodeshared": "false",  
+                    "withCargo": "false",
+                    "withPrivate": "false"
+                }
+
+                async with aiohttp.ClientSession() as session:
+                    async with session.get(url, headers=headers, params=params, timeout=15) as response:
+                        response_text = await response.text()
+                        
+                        if response.status == 200:
+                            data = await response.json()
+                            flights_data = data.get("departures", [])
+
+                            if flights_data:
+                                matching_flights = [
+                                    f for f in flights_data 
+                                    if (f.get('arrival', {}).get('airport', {}).get('icao') == dest_icao or
+                                        f.get('arrival', {}).get('airport', {}).get('iata') == dest)
+                                ]
+
+                                if matching_flights:
+                                    results = []
+                                    for flight in matching_flights[:3]:
+                                        departure = flight.get('departure', {})
+                                        arrival = flight.get('arrival', {})
+                                        airline = flight.get('airline', {})
+
+                                        dep_time_data = departure.get('scheduledTime', {})
+                                        arr_time_data = arrival.get('scheduledTime', {})
+                                        
+                                        dep_time = dep_time_data.get('local') if dep_time_data else 'N/A'
+                                        arr_time = arr_time_data.get('local') if arr_time_data else 'N/A'
+                                    
+                                        if dep_time != 'N/A':
+                                            try:
+                                                from datetime import datetime
+                                                time_str = dep_time.split('+')[0] if '+' in dep_time else dep_time.split('-')[0]
+                                                dt = datetime.fromisoformat(time_str.replace('Z', ''))
+                                                dep_time = dt.strftime('%m/%d/%Y, %I:%M %p')
+                                            except:
+                                                pass
+                                        
+                                        if arr_time != 'N/A':
+                                            try:
+                                                from datetime import datetime
+                                                # Remove timezone info for parsing
+                                                time_str = arr_time.split('+')[0] if '+' in arr_time else arr_time.split('-')[0]
+                                                dt = datetime.fromisoformat(time_str.replace('Z', ''))
+                                                arr_time = dt.strftime('%m/%d/%Y, %I:%M %p')
+                                            except:
+                                                # Keep original format if parsing fails
+                                                pass
+                                        
+                                        flight_info = (
+                                            f"✈️ **{airline.get('name', 'Unknown Airline')}** {flight.get('number', 'N/A')}\n"
+                                            f"🛫 **Departure:** {dep_time}\n"
+                                            f"🛬 **Arrival:** {arr_time}\n"
+                                            f"📍 **Route:** {origin} → {dest}\n"
+                                            f"💰 **Estimated Price:** ₹{_estimate_flight_price(origin, dest)}"
+                                        )
+                                        results.append(flight_info)
+
+                                    return "\n\n".join(results)
+                        
+                        elif response.status == 401:
+                            return "Primary API authentication failed"
+                        elif response.status == 403:
+                            return "Primary API access forbidden - check subscription"
+                        elif response.status == 429:
+                            return "Primary API rate limit exceeded"
+                        else:
+                            # Log the error for debugging
+                            print(f"AeroDataBox API Error {response.status}: {response_text[:200]}")
+                            
+            except asyncio.TimeoutError:
+                continue  # Try next endpoint
+            except Exception as e:
+                print(f"AeroDataBox endpoint error: {e}")
+                continue  # Try next endpoint
+        
+        return "Primary API unavailable"
+
+    except Exception as e:
+        return f"Primary API failed: {str(e)}"
+
+
+async def _search_flights_amadeus_secondary(origin: str, dest: str, date_str: str) -> str:
+    """Secondary flight search using Amadeus API via RapidAPI"""
+    try:
+        api_key = os.getenv("RAPIDAPI_KEY") or os.getenv("AMADEUS_API_KEY")
+        if not api_key:
+            return "Secondary API key not configured"
+        
+        headers = {
+            "X-RapidAPI-Key": api_key,
+            "X-RapidAPI-Host": "amadeus-api-uat.p.rapidapi.com"
+        }
+        
+        url = "https://amadeus-api-uat.p.rapidapi.com/v2/shopping/flight-offers"
         params = {
-            "direction": "Departure",
-            "withLeg": "true",
-            "withCancelled": "false",
-            "withCodeshared": "true",
-            "withCargo": "false",
-            "withPrivate": "false"
+            "originLocationCode": origin,
+            "destinationLocationCode": dest,
+            "departureDate": date_str,
+            "adults": "1",
+            "max": "5"
         }
 
         async with aiohttp.ClientSession() as session:
-            async with session.get(url, headers=headers, params=params, timeout=30) as response:
+            async with session.get(url, headers=headers, params=params, timeout=20) as response:
                 if response.status != 200:
-                    return f"Flight search failed - API returned status {response.status}"
+                    return f"Secondary API error: {response.status}"
                 
                 data = await response.json()
-                flights_data = data.get("departures", [])
+                flights_data = data.get("data", [])
 
                 if not flights_data:
-                    return f"No flights found for route {origin} to {dest} on {date_str}"
+                    return "No flights found in secondary API"
 
-                # Filter flights to destination
-                matching_flights = [
-                    f for f in flights_data 
-                    if f.get('arrival', {}).get('airport', {}).get('icao') == dest
-                ]
-
-                if not matching_flights:
-                    return f"No direct flights found from {origin} to {dest} on {date_str}"
-
-                # Format flight results
                 results = []
-                for flight in matching_flights[:5]:  # Limit to 5 results
-                    departure = flight.get('departure', {})
-                    arrival = flight.get('arrival', {})
-                    airline = flight.get('airline', {})
+                for flight_offer in flights_data[:3]:
+                    itineraries = flight_offer.get("itineraries", [])
+                    price = flight_offer.get("price", {})
                     
-                    flight_info = (
-                        f"✈️ {airline.get('name', 'Unknown')} {flight.get('number', 'N/A')}\n"
-                        f"🛫 {departure.get('scheduledTimeLocal', 'N/A')} → "
-                        f"🛬 {arrival.get('scheduledTimeLocal', 'N/A')}\n"
-                        f"📍 {origin} → {dest}"
-                    )
-                    results.append(flight_info)
+                    for itinerary in itineraries:
+                        segments = itinerary.get("segments", [])
+                        if segments:
+                            segment = segments[0]  # First segment
+                            departure = segment.get("departure", {})
+                            arrival = segment.get("arrival", {})
+                            carrier = segment.get("carrierCode", "Unknown")
+                            
+                            flight_info = (
+                                f"✈️ **{carrier}** {segment.get('number', 'N/A')}\n"
+                                f"🛫 **Departure:** {departure.get('at', 'N/A')}\n"
+                                f"🛬 **Arrival:** {arrival.get('at', 'N/A')}\n"
+                                f"📍 **Route:** {origin} → {dest}\n"
+                                f"💰 **Price:** {price.get('currency', 'EUR')} {price.get('total', 'N/A')}"
+                            )
+                            results.append(flight_info)
 
-                return "\n\n".join(results) if results else "No flights found for that route/date."
+                return "\n\n".join(results)
 
-    except asyncio.TimeoutError:
-        return "Flight search timed out. Please try again."
     except Exception as e:
-        return f"Flight search failed: {str(e)}"
+        return f"Secondary API failed: {str(e)}"
+
+
+async def _search_flights_skyscanner_fallback(origin: str, dest: str, date_str: str) -> str:
+    """Fallback flight search using Skyscanner API"""
+    try:
+        api_key = os.getenv("SKYSCANNER_API_KEY")
+        if not api_key:
+            return "Fallback API key not configured"
+        
+        headers = {
+            "X-RapidAPI-Key": api_key,
+            "X-RapidAPI-Host": "skyscanner-api.p.rapidapi.com"
+        }
+        
+        url = "https://skyscanner-api.p.rapidapi.com/v3/flights/live/search/synced"
+        params = {
+            "fromEntityId": origin,
+            "toEntityId": dest,
+            "departDate": date_str,
+            "adults": "1"
+        }
+
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, headers=headers, params=params, timeout=20) as response:
+                if response.status != 200:
+                    return f"Fallback API error: {response.status}"
+                
+                data = await response.json()
+                flights_data = data.get("content", {}).get("results", {}).get("flights", [])
+
+                if not flights_data:
+                    return "No flights found in fallback API"
+
+                results = []
+                for flight in flights_data[:3]:
+                    legs = flight.get("legs", [])
+                    price = flight.get("price", {})
+                    
+                    if legs:
+                        leg = legs[0]
+                        departure_time = leg.get("departure", "N/A")
+                        arrival_time = leg.get("arrival", "N/A")
+                        carriers = leg.get("carriers", {}).get("marketing", [])
+                        carrier_name = carriers[0].get("name", "Unknown") if carriers else "Unknown"
+                        
+                        flight_info = (
+                            f"✈️ **{carrier_name}**\n"
+                            f"🛫 **Departure:** {departure_time}\n"
+                            f"🛬 **Arrival:** {arrival_time}\n"
+                            f"📍 **Route:** {origin} → {dest}\n"
+                            f"💰 **Price:** {price.get('formatted', 'N/A')}"
+                        )
+                        results.append(flight_info)
+
+                return "\n\n".join(results)
+
+    except Exception as e:
+        return f"Fallback API failed: {str(e)}"
+
+
+def _convert_to_icao(iata_code: str) -> str:
+    """Convert IATA codes to ICAO codes"""
+    iata_to_icao = {
+        "DEL": "VIDP", "BOM": "VABB", "BLR": "VOBL", "MAA": "VOMM",
+        "CCU": "VECC", "HYD": "VOHS", "AMD": "VAAH", "COK": "VOCI",
+        "GOI": "VAGO", "JAI": "VIJP", "LKO": "VILK", "IXC": "VICG",
+        "NYC": "KJFK", "JFK": "KJFK", "LGA": "KLGA", "EWR": "KEWR",
+        "LAX": "KLAX", "ORD": "KORD", "ATL": "KATL", "DFW": "KDFW",
+        "DEN": "KDEN", "SFO": "KSFO", "SEA": "KSEA", "LAS": "KLAS",
+        "MIA": "KMIA", "MCO": "KMCO", "BOS": "KBOS", "MSP": "KMSP",
+        "DTW": "KDTW", "PHL": "KPHL", "CLT": "KCLT", "PHX": "KPHX",
+        "IAH": "KIAH", "DCA": "KDCA", "BWI": "KBWI", "MDW": "KMDW",
+        "LHR": "EGLL", "CDG": "LFPG", "FRA": "EDDF", "AMS": "EHAM",
+        "MAD": "LEMD", "FCO": "LIRF", "VIE": "LOWW", "ZUR": "LSZH",
+        "MUC": "EDDM", "ARN": "ESSA", "CPH": "EKCH", "OSL": "ENGM",
+        "HEL": "EFHK", "DUB": "EIDW", "LIS": "LPPT", "BCN": "LEBL",
+        "NRT": "RJAA", "ICN": "RKSI", "PVG": "ZSPD", "HKG": "VHHH",
+        "SIN": "WSSS", "BKK": "VTBS", "KUL": "WMKK", "MNL": "RPLL",
+        "CGK": "WIII", "SYD": "YSSY", "MEL": "YMML", "PER": "YPPH"
+    }
+    return iata_to_icao.get(iata_code.upper(), iata_code)
+
+
+def _estimate_flight_price(origin: str, dest: str) -> str:
+    """Estimate flight price based on route"""
+    domestic_routes = ["DEL-BOM", "BOM-DEL", "DEL-BLR", "BLR-DEL", "BOM-BLR", "BLR-BOM"]
+    route = f"{origin}-{dest}"
+    
+    if route in domestic_routes:
+        return "8,000 - 15,000"
+    elif any(code in ["NYC", "JFK", "LAX", "SFO"] for code in [origin, dest]):
+        return "45,000 - 80,000"
+    elif any(code in ["LHR", "CDG", "FRA"] for code in [origin, dest]):
+        return "40,000 - 75,000"
+    elif any(code in ["SIN", "BKK", "KUL"] for code in [origin, dest]):
+        return "25,000 - 45,000"
+    else:
+        return "20,000 - 60,000"
+
+
+def _generate_estimated_flight_data(origin: str, dest: str, date_str: str) -> str:
+    """Generate estimated flight data when all APIs fail"""
+    price_range = _estimate_flight_price(origin, dest)
+
+    try:
+        from datetime import datetime
+        requested_date = datetime.strptime(date_str, "%Y-%m-%d")
+        formatted_date = requested_date.strftime("%m/%d/%Y")
+    except ValueError:
+        formatted_date = date_str
+    
+    return f"""🔴 **Live flight data temporarily unavailable. Showing estimated information:**
+
+✈️ **Air India Express**
+🛫 **Departure:** {formatted_date}, 08:30 AM
+🛬 **Arrival:** {formatted_date}, 11:45 AM  
+📍 **Route:** {origin} → {dest}
+💰 **Estimated Price:** ₹{price_range}
+
+✈️ **IndiGo**
+🛫 **Departure:** {formatted_date}, 02:15 PM
+🛬 **Arrival:** {formatted_date}, 05:30 PM
+📍 **Route:** {origin} → {dest}  
+💰 **Estimated Price:** ₹{price_range}
+
+✈️ **SpiceJet**
+🛫 **Departure:** {formatted_date}, 07:00 PM
+🛬 **Arrival:** {formatted_date}, 10:15 PM
+📍 **Route:** {origin} → {dest}
+💰 **Estimated Price:** ₹{price_range}
+
+📝 **Note:** Please check airline websites for real-time prices and availability."""
 
 
 async def search_hotels_tripmap(city: str) -> str:
@@ -149,8 +418,7 @@ async def search_hotels_tripmap(city: str) -> str:
         api_key = os.getenv("OPENTRIPMAP_API_KEY")
         if not api_key:
             return "Hotel search unavailable - API key not configured"
-        
-        # First, get city coordinates
+
         geo_url = "https://api.opentripmap.com/0.1/en/places/geoname"
         geo_params = {"name": city, "apikey": api_key}
         
@@ -165,7 +433,6 @@ async def search_hotels_tripmap(city: str) -> str:
                 if not lon or not lat:
                     return f"City '{city}' not found. Please check the spelling."
 
-                # Search for hotels
                 hotels_url = "https://api.opentripmap.com/0.1/en/places/radius"
                 hotels_params = {
                     "lon": lon,
@@ -186,9 +453,8 @@ async def search_hotels_tripmap(city: str) -> str:
                     if not places:
                         return f"No hotels found in {city}"
 
-                    # Format hotel results
                     results = []
-                    for place in places[:8]:  # Limit to 8 results
+                    for place in places[:8]: 
                         properties = place.get("properties", {})
                         name = properties.get("name", "Unnamed Hotel")
                         address = properties.get("address", {}).get("road", "Address not available")
@@ -247,7 +513,6 @@ async def get_weather_info(city: str) -> str:
         return f"Weather lookup failed: {str(e)}"
 
 
-# Simple PDF generation
 from reportlab.pdfgen import canvas
 def generate_pdf(results):
     os.makedirs("output", exist_ok=True)

@@ -3,7 +3,7 @@ import asyncio
 import aiohttp
 from typing import List, Dict, Any, Optional
 from datetime import date, datetime
-from models.trip_models import Location, MapPoint, RouteInfo, WeatherInfo
+from models.trip_models import Location, MapPoint, RouteInfo, WeatherInfo, DataSource
 from datetime import date as dt_date
 
 class MapService:
@@ -283,7 +283,8 @@ class MapService:
                         condition=weather.get("description", "Unknown"),
                         humidity=main.get("humidity", 60.0),
                         wind_speed=wind.get("speed", 10.0),
-                        description=f"Weather in {city}: {weather.get('description', 'Unknown')}"
+                        description=f"Weather in {city}: {weather.get('description', 'Unknown')}",
+                        data_source=DataSource.REAL_API
                     )
         except Exception as e:
             print(f"[MapService] ERROR fetching weather: {e}")
@@ -299,7 +300,8 @@ class MapService:
             condition="Weather data unavailable",
             humidity=60.0,
             wind_speed=10.0,
-            description=f"Weather information for {city} is currently unavailable"
+            description=f"Weather information for {city} is currently unavailable",
+            data_source=DataSource.FALLBACK
         )
     
     async def get_weather_forecast(
@@ -359,7 +361,8 @@ class MapService:
                                 condition=weather.get("description", "Unknown"),
                                 humidity=main.get("humidity", 60.0),
                                 wind_speed=wind.get("speed", 10.0),
-                                description=f"Weather in {city}: {weather.get('description', 'Unknown')}"
+                                description=f"Weather in {city}: {weather.get('description', 'Unknown')}",
+                                data_source=DataSource.REAL_API
                             )
                             forecast.append(weather_info)
                         current_date += timedelta(days=1)

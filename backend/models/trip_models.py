@@ -10,6 +10,11 @@ class AccommodationType(str, Enum):
     RESORT = "resort"
     BNB = "bnb"
 
+class DataSource(str, Enum):
+    REAL_API = "real_api"
+    DEMO_DATA = "demo_data"
+    FALLBACK = "fallback"
+
 class TravelStyle(str, Enum):
     BUDGET = "budget"
     LUXURY = "luxury"
@@ -69,6 +74,7 @@ class Hotel(BaseModel):
     longitude: float
     booking_link: Optional[str] = None
     images: List[str] = []
+    data_source: DataSource = DataSource.DEMO_DATA
 
 class Activity(BaseModel):
     name: str
@@ -114,6 +120,12 @@ class WeatherInfo(BaseModel):
     humidity: float
     wind_speed: float
     description: str
+    data_source: DataSource = DataSource.DEMO_DATA
+
+class DataSourceSummary(BaseModel):
+    hotels_source: DataSource
+    weather_source: DataSource
+    flights_source: Optional[DataSource] = None
 
 class TripResponse(BaseModel):
     id: str
@@ -130,6 +142,7 @@ class TripResponse(BaseModel):
     budget_breakdown: BudgetSummary
     weather_forecast: List[WeatherInfo]
     recommendations: List[str]
+    data_sources: DataSourceSummary
     created_at: datetime
     status: str = "planned"
 
